@@ -1,0 +1,18 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Build output
+build/
+dist/
+*.spec
+
+# Local captures and logs (may contain device addresses / personal data)
+docs/*.log
+*.etl
+*.zip
+*.cfa
+
+# Private working notes
+PLAN.md

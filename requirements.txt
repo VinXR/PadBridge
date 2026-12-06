@@ -1,0 +1,4 @@
+hidapi>=0.14
+vgamepad>=0.1
+pystray>=0.19
+Pillow>=10
