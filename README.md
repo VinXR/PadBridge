@@ -65,7 +65,7 @@ through the Android TV voice service, as a momentary event without press/release
 
 Recovering them would need either a separate USB Bluetooth adapter driven by a user-space Bluetooth stack,
 or a signed filter driver. Both are outside the scope of this release. The full investigation, including
-packet captures and descriptor dumps, is in [`docs/report-map.md`](docs/report-map.md) (in Italian).
+packet captures and descriptor dumps, is in [`docs/report-map.md`](docs/report-map.md).
 
 ## Troubleshooting
 

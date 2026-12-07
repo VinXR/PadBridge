@@ -1,15 +1,15 @@
-"""PadBridge — analisi di una cattura Bluetooth HCI (btsnoop) fatta su Android.
+"""PadBridge — analysis of a Bluetooth HCI capture (btsnoop) taken on Android.
 
-Serve a vedere cosa manda davvero il controller per Home/Back quando è collegato ad Android:
-quali caratteristiche HID, quali Report ID, quanti byte (ipotesi: lunghezza diversa da quella dichiarata).
+Shows what the controller really sends for Home/Back when connected to Android:
+which HID characteristics, which Report IDs, how many bytes.
 
-Uso:
+Usage:
   python tools/btsnoop_parse.py <btsnoop_hci.log | bugreport.zip> [--all]
 
-  --all   stampa ogni singola notifica invece del riepilogo dei payload distinti
+  --all   print every single notification instead of a summary of distinct payloads
 
-Se la cattura comprende il pairing (consigliato), ricostruisce anche il database GATT, i Report Reference
-e il Report Map originale del servizio HID (quello che Windows non lascia leggere).
+If the capture includes pairing (recommended), it also rebuilds the GATT database, the Report References
+and the original Report Map of the HID service (the one Windows does not let you read).
 """
 import io
 import struct
@@ -46,11 +46,11 @@ def load(path: Path) -> bytes:
         with zipfile.ZipFile(path) as z:
             cands = [i for i in z.infolist() if "btsnoop" in i.filename.lower() and not i.filename.endswith("/")]
             if not cands:
-                sys.exit("Nessun btsnoop nel bugreport: il 'Log di snoop HCI' era attivo (modalità completa)?")
+                sys.exit("No btsnoop in the bugreport: was 'Bluetooth HCI snoop log' enabled (full mode)?")
             best = max(cands, key=lambda i: i.file_size)
-            print(f"Uso {best.filename} ({best.file_size} byte) dal bugreport")
+            print(f"Using {best.filename} ({best.file_size} bytes) from the bugreport")
             data = z.read(best)
-            if data[:2] == b"PK":  # alcuni produttori annidano un altro zip
+            if data[:2] == b"PK":  # some vendors nest another zip
                 return load_inner_zip(data)
             return data
     return path.read_bytes()
@@ -64,10 +64,10 @@ def load_inner_zip(data: bytes) -> bytes:
 
 def records(data: bytes):
     if data[:8] != b"btsnoop\x00":
-        sys.exit("Il file non è in formato btsnoop.")
+        sys.exit("The file is not in btsnoop format.")
     _version, datalink = struct.unpack(">II", data[8:16])
     if datalink not in (1001, 1002):
-        sys.exit(f"Datalink {datalink} non supportato.")
+        sys.exit(f"Datalink {datalink} not supported.")
     off = 16
     t0 = None
     while off + 24 <= len(data):
@@ -86,7 +86,7 @@ def records(data: bytes):
 
 
 def att_pdus(data: bytes):
-    """Ricompone ACL → L2CAP e restituisce (t, received, conn, att_pdu) per il canale ATT."""
+    """Reassemble ACL → L2CAP and yield (t, received, conn, att_pdu) for the ATT channel."""
     partial: dict[tuple[int, bool], bytearray] = {}
     expected: dict[tuple[int, bool], int] = {}
     for t, rx, ptype, pkt in records(data):
@@ -96,13 +96,13 @@ def att_pdus(data: bytes):
         conn, pb = hdr & 0x0FFF, (hdr >> 12) & 0x3
         payload = pkt[4:4 + length]
         key = (conn, rx)
-        if pb in (0b00, 0b10):  # inizio di un pacchetto L2CAP
+        if pb in (0b00, 0b10):  # start of an L2CAP packet
             if len(payload) < 4:
                 continue
             l2_len = struct.unpack("<H", payload[:2])[0]
             partial[key] = bytearray(payload)
             expected[key] = l2_len + 4
-        elif pb == 0b01 and key in partial:  # continuazione
+        elif pb == 0b01 and key in partial:  # continuation
             partial[key] += payload
         else:
             continue
@@ -119,13 +119,13 @@ def analyze(data: bytes, show_all: bool) -> None:
     char_uuid16: dict[int, int | None] = {}
     desc_uuid16: dict[int, int | None] = {}
     services: list[tuple[int, int, str]] = []
-    values: dict[int, bytearray] = {}  # letture (Read + Read Blob)
-    pending: dict[tuple[int, bool], tuple[int, int, int]] = {}  # richiesta in attesa: (opcode, handle, offset)
+    values: dict[int, bytearray] = {}  # reads (Read + Read Blob)
+    pending: dict[tuple[int, bool], tuple[int, int, int]] = {}  # pending request: (opcode, handle, offset)
     notifs: list[tuple[float, int, int, bytes]] = []
 
     for t, rx, conn, pdu in att_pdus(data):
         op = pdu[0]
-        req_key = (conn, not rx)  # la risposta viaggia nel verso opposto alla richiesta
+        req_key = (conn, not rx)  # the response travels opposite to the request
         if op == 0x0A and len(pdu) >= 3:  # Read Request
             pending[(conn, rx)] = (op, struct.unpack("<H", pdu[1:3])[0], 0)
         elif op == 0x0C and len(pdu) >= 5:  # Read Blob Request
@@ -136,27 +136,27 @@ def analyze(data: bytes, show_all: bool) -> None:
             v = values.setdefault(h, bytearray())
             del v[o:]
             v += pdu[1:]
-        elif op == 0x11 and len(pdu) >= 2:  # Read By Group Type Response (servizi)
+        elif op == 0x11 and len(pdu) >= 2:  # Read By Group Type Response (services)
             n = pdu[1]
             for i in range(2, len(pdu) - n + 1, n):
                 s, e = struct.unpack("<HH", pdu[i:i + 4])
                 services.append((s, e, uuid_str(pdu[i + 4:i + n])))
-        elif op == 0x09 and len(pdu) >= 2:  # Read By Type Response (dichiarazioni caratteristiche)
+        elif op == 0x09 and len(pdu) >= 2:  # Read By Type Response (characteristic declarations)
             n = pdu[1]
             if n in (7, 21):
                 for i in range(2, len(pdu) - n + 1, n):
                     vh = struct.unpack("<H", pdu[i + 3:i + 5])[0]
                     raw = pdu[i + 5:i + n]
                     chars[vh], char_uuid16[vh] = uuid_str(raw), uuid16(raw)
-        elif op == 0x05 and len(pdu) >= 2:  # Find Information Response (descrittori)
+        elif op == 0x05 and len(pdu) >= 2:  # Find Information Response (descriptors)
             step = 4 if pdu[1] == 1 else 18
             for i in range(2, len(pdu) - step + 1, step):
                 h = struct.unpack("<H", pdu[i:i + 2])[0]
                 desc_uuid16[h] = uuid16(pdu[i + 2:i + step])
-        elif op in (0x1B, 0x1D) and len(pdu) >= 3 and rx:  # Notification / Indication dal controller
+        elif op in (0x1B, 0x1D) and len(pdu) >= 3 and rx:  # Notification / Indication from the controller
             notifs.append((t, conn, struct.unpack("<H", pdu[1:3])[0], pdu[3:]))
 
-    # Report Reference: descrittore 0x2908 subito dopo la caratteristica Report a cui appartiene
+    # Report Reference: descriptor 0x2908 right after the Report characteristic it belongs to
     report_ref: dict[int, tuple[int, int]] = {}
     for dh, du in desc_uuid16.items():
         if du == 0x2908 and dh in values and len(values[dh]) >= 2:
@@ -172,19 +172,19 @@ def analyze(data: bytes, show_all: bool) -> None:
         return s
 
     if services:
-        print("\n== Servizi")
+        print("\n== Services")
         for s, e, u in services:
             print(f"  0x{s:04X}-0x{e:04X} {u}")
     if chars:
-        print("\n== Caratteristiche (value handle)")
+        print("\n== Characteristics (value handle)")
         for vh in sorted(chars):
             print(f"  0x{vh:04X} {label(vh)}")
     for vh, u in char_uuid16.items():
         if u == 0x2A4B and vh in values:
             rm = bytes(values[vh])
-            print(f"\n== Report Map originale (0x{vh:04X}, {len(rm)} byte)\n  {rm.hex(' ')}")
+            print(f"\n== Original Report Map (0x{vh:04X}, {len(rm)} bytes)\n  {rm.hex(' ')}")
 
-    print(f"\n== Notifiche dal controller: {len(notifs)}")
+    print(f"\n== Notifications from the controller: {len(notifs)}")
     if show_all:
         for t, conn, h, v in notifs:
             print(f"  {t:9.3f}s conn {conn:#05x} {label(h)}: ({len(v)} B) {v.hex(' ')}")
@@ -194,11 +194,11 @@ def analyze(data: bytes, show_all: bool) -> None:
         by_handle[h].setdefault(v, []).append(t)
     for h in sorted(by_handle):
         lens = sorted({len(v) for v in by_handle[h]})
-        print(f"\n  {label(h)} — {sum(len(x) for x in by_handle[h].values())} notifiche, lunghezze {lens} byte")
+        print(f"\n  {label(h)} — {sum(len(x) for x in by_handle[h].values())} notifications, lengths {lens} bytes")
         for v, ts in sorted(by_handle[h].items(), key=lambda kv: kv[1][0])[:40]:
-            print(f"    x{len(ts):<4} prima a {ts[0]:9.3f}s  ({len(v)} B) {v.hex(' ')}")
+            print(f"    x{len(ts):<4} first at {ts[0]:9.3f}s  ({len(v)} B) {v.hex(' ')}")
         if len(by_handle[h]) > 40:
-            print(f"    … altri {len(by_handle[h]) - 40} payload distinti (usa --all)")
+            print(f"    … {len(by_handle[h]) - 40} more distinct payloads (use --all)")
 
 
 def main() -> None:

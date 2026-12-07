@@ -1,11 +1,9 @@
-"""PadBridge fase 1 — diagnosi HID.
+"""PadBridge — HID diagnostics.
 
-Uso:
-  python tools/hid_probe.py list [--all]     elenca i device HID (default: solo gamepad/joystick e Bluetooth)
-  python tools/hid_probe.py watch N          stampa i report grezzi del device N, evidenziando i byte cambiati
-  python tools/hid_probe.py descriptor N     salva il report descriptor del device N in docs/
-
-Vedi PLAN.md, fase 1.
+Usage:
+  python tools/hid_probe.py list [--all]     list HID devices (default: only gamepads/joysticks and Bluetooth)
+  python tools/hid_probe.py watch N [N...]   print raw reports of device(s) N, highlighting changed bytes
+  python tools/hid_probe.py descriptor N     save the report descriptor of device N to docs/
 """
 import sys
 import time
@@ -48,7 +46,7 @@ def devices(show_all: bool) -> list[dict]:
 def cmd_list(show_all: bool) -> None:
     devs = devices(show_all)
     if not devs:
-        print("Nessun device trovato. Prova con --all, e verifica che il controller sia acceso e connesso.")
+        print("No devices found. Try --all, and check that the controller is on and connected.")
         return
     for i, d in enumerate(devs):
         gp = " <-- GAMEPAD" if d.get("usage_page") == 0x01 and d.get("usage") in GAMEPAD_USAGES else ""
@@ -58,20 +56,20 @@ def cmd_list(show_all: bool) -> None:
             f"'{d.get('manufacturer_string') or ''}' '{d.get('product_string') or ''}'{gp}"
         )
         print(f"      {d['path'].decode(errors='replace')}")
-    print("\n'list' e 'watch' usano lo stesso filtro: aggiungi --all ad entrambi se l'indice viene da 'list --all'.")
+    print("\n'list' and 'watch' use the same filter: add --all to both if the index comes from 'list --all'.")
 
 
 def pick_many(args: list[str]) -> list[tuple[int, dict]]:
     show_all = "--all" in args
     idx = [a for a in args if a != "--all"]
     if not idx:
-        sys.exit("Specifica l'indice del device (vedi 'list').")
+        sys.exit("Give the device index (see 'list').")
     devs = devices(show_all)
     picked = []
     for a in idx:
         n = int(a)
         if not 0 <= n < len(devs):
-            sys.exit(f"Indice {n} fuori range (0..{len(devs) - 1}).")
+            sys.exit(f"Index {n} out of range (0..{len(devs) - 1}).")
         picked.append((n, devs[n]))
     return picked
 
@@ -97,24 +95,24 @@ def fmt(report: list[int], prev: list[int] | None) -> str:
 
 
 def cmd_watch(args: list[str]) -> None:
-    """Ascolta uno o più device insieme (es. 'watch 0 1 2' per tutte le collezioni del controller)."""
+    """Listen to one or more devices at once (e.g. 'watch 0 1 2' for all the controller's collections)."""
     picked = pick_many(args)
     handles = []
     for n, d in picked:
         try:
             h = open_dev(d)
         except OSError as e:
-            print(f"[{n}] non apribile ({e}) — Windows potrebbe tenerlo in uso esclusivo, lo salto.")
+            print(f"[{n}] cannot be opened ({e}) — Windows may hold it exclusively, skipping.")
             continue
         h.set_nonblocking(True)
         handles.append((n, d, h))
     if not handles:
-        sys.exit("Nessun device apribile.")
+        sys.exit("No device could be opened.")
     d0 = handles[0][1]
     DOCS.mkdir(exist_ok=True)
     log_path = DOCS / f"watch_{d0['vendor_id']:04X}_{d0['product_id']:04X}_{datetime.now():%Y%m%d_%H%M%S}.log"
     names = ", ".join(f"[{n}] usage {d.get('usage_page', 0):04X}:{d.get('usage', 0):04X}" for n, d, _ in handles)
-    print(f"Ascolto {names} — premi i tasti uno alla volta. Ctrl+C per uscire.")
+    print(f"Listening to {names} — press buttons one at a time. Ctrl+C to quit.")
     print(f"Log: {log_path}\n")
     idx_header = " ".join(f"{i:02}" for i in range(32))
     print(f"           dev  {idx_header}")
@@ -150,14 +148,14 @@ def cmd_descriptor(args: list[str]) -> None:
     h = open_dev(d)
     try:
         if not hasattr(h, "get_report_descriptor"):
-            sys.exit("Questa versione di hidapi non espone get_report_descriptor.")
+            sys.exit("This hidapi version does not expose get_report_descriptor.")
         desc = bytes(h.get_report_descriptor())
     finally:
         h.close()
     DOCS.mkdir(exist_ok=True)
     out = DOCS / f"descriptor_{d['vendor_id']:04X}_{d['product_id']:04X}.bin"
     out.write_bytes(desc)
-    print(f"{len(desc)} byte salvati in {out}")
+    print(f"{len(desc)} bytes saved to {out}")
     print(desc.hex(" "))
 
 

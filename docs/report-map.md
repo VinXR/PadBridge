@@ -1,111 +1,86 @@
-# Nokia GC 5000 — mappa report HID
+# Nokia GC 5000 — HID report map and findings
 
-Device: BLE, Realtek `HBG_BLE_RC`, VID `1D5A` PID `1802`, collezione gamepad `Col03` (usage 01:05).
-Descrittore grezzo: `descriptor_1D5A_1802.bin` (113 byte).
+Device: Bluetooth LE, Realtek `HBG_BLE_RC`, VID `1D5A` PID `1802`, gamepad collection `Col03` (usage 01:05).
+Raw descriptor as Windows exposes it: `descriptor_1D5A_1802.bin` (113 bytes).
 
-## Report input, Report ID 0x04 (10 byte)
+## Why joy.cpl does not see it
+Every axis is declared with `Logical Maximum = 25 FF`, which is **−1** as a signed 1-byte value
+(`26 FF 00` would have meant 255). A logical range of 0..−1 is invalid, so DirectInput/joy.cpl reject the
+device, while Chrome is more tolerant and reads the bytes anyway.
+The physical collections of the sticks also use usage `00` (Undefined).
 
-| Byte | Campo | Range | Note |
-|------|-------|-------|------|
-| 0 | Report ID | `04` | |
-| 1 | Hat (d-pad) | 0–7, fuori range = rilasciato | 0=N, poi senso orario a passi di 45° |
-| 2 | Pulsanti 1–8 | bit 0..7 | ordine fisico da verificare con `watch` |
-| 3 | Pulsanti 9–16 | bit 0..7 | idem |
-| 4 | X (stick sx) | 0–255 | |
-| 5 | Y (stick sx) | 0–255 | |
-| 6 | Z (stick dx X) | 0–255 | |
-| 7 | Rz (stick dx Y) | 0–255 | |
-| 8 | Accelerator (grilletto dx?) | 0–255 | Simulation page 0x02/0xC4 |
-| 9 | Brake (grilletto sx?) | 0–255 | Simulation page 0x02/0xC5 |
+## Gamepad input report, Report ID 0x04 (11 bytes as read by hidapi)
 
-## Perché joy.cpl non lo vede (ipotesi forte)
-Tutti gli assi sono dichiarati con `Logical Maximum = 25 FF`, cioè **−1** su 1 byte con segno
-(sarebbe servito `26 FF 00` per dire 255). Il range logico 0..−1 non è valido: DirectInput/joy.cpl
-scartano il device, mentre Chrome è più tollerante e legge comunque i byte.
-Inoltre le collezioni fisiche degli stick usano l'usage `00` (Undefined).
-
-## Layout reale osservato (watch del 2026-12-06) — 11 byte
-hidapi su Windows ricostruisce il descrittore, che non mostra un byte: il report reale ha un byte in più dopo l'ID.
-
-| Byte | Campo | Osservato |
-|------|-------|-----------|
+| Byte | Field | Values |
+|------|-------|--------|
 | 0 | Report ID | `04` |
-| 1 | ? | sempre `67` (costante, forse batteria) |
-| 2 | Hat (d-pad) | `FF` riposo, `00`=su `02`=destra `04`=giù `06`=sinistra (dispari = diagonali) |
-| 3 | Pulsanti | `01`=A `02`=B `08`=X `10`=Y `40`=LB `80`=RB |
-| 4 | Pulsanti | `01`=LT `02`=RT `04`=Select `08`=Start `20`=L3 `40`=R3 |
-| 5,6 | Stick sx X,Y | centro `80` |
-| 7,8 | Stick dx X,Y | centro `80` |
-| 9 | RT analogico | 00–FF |
-| 10 | LT analogico | 00–FF |
+| 1 | Padding | always `67` (8 constant bits declared in the original Report Map) |
+| 2 | Hat (d-pad) | `FF` released, `00`=up `02`=right `04`=down `06`=left (odd values = diagonals) |
+| 3 | Buttons | `01`=A `02`=B `08`=X `10`=Y `40`=LB `80`=RB |
+| 4 | Buttons | `01`=LT `02`=RT `04`=`…` (Select) `08`=`≡` (Start) `20`=L3 `40`=R3 |
+| 5, 6 | Left stick X, Y | center `80` |
+| 7, 8 | Right stick X, Y | center `80` |
+| 9 | RT analog | `00`–`FF` (Simulation page 0x02/0xC4, Accelerator) |
+| 10 | LT analog | `00`–`FF` (Simulation page 0x02/0xC5, Brake) |
 
-È il layout pulsanti standard Android (A,B,C,X,Y,Z,L1,R1,L2,R2,Select,Start,Mode,L3,R3).
-- LT/RT mandano sia bit digitale sia valore analogico: in uscita useremo l'analogico.
-- Premendo L3/R3 lo stick si sposta di ~10/128 (oscillazione fisica): serve una deadzone.
-- Home, Back, Microfono e tasto "gamepad" non producono report su nessuna delle tre collezioni HID
-  (`watch 0 1 2`, 2026-12-06). Ipotesi: il firmware li manda con un report ID non dichiarato nel
-  descrittore (Windows li scarta nel driver) oppure su un servizio GATT non-HID (tipico del microfono
-  sui telecomandi Android TV).
+This is the standard Android button layout (A, B, C, X, Y, Z, L1, R1, L2, R2, Select, Start, Mode, L3, R3).
+- LT/RT send both a digital bit and an analog value: PadBridge uses the analog one.
+- Pressing L3/R3 moves the stick by about 10/128 (physical wobble), so a deadzone is needed.
 
-## Collezioni non-gamepad (descrittori ricostruiti)
-- `[0]` Consumer Control, Report ID `02`: array di 2 usage a 16 bit, range 0x000–0x29C
-  (include AC Search 0x221, AC Home 0x223, AC Back 0x224). Dichiarato, ma nessun report ricevuto.
-- `[1]` Vendor FF00, Report ID `1E`: 255 byte (probabilmente audio voce legacy). Nessun report.
-- GATT diretto (`gatt_probe.py watch`, 2026-12-06): ATV Voice CTL/RX, vendor `a001`, `6487`: nessuna
-  notifica premendo Home, Back, Microfono, tasto gamepad. Unico evento: batteria.
-→ In questa modalità il firmware non trasmette quei 4 tasti a Windows.
-- Il manuale non prevede modalità alternative: solo Mic 4s = accensione, Mic 10s = reset,
-  Back+Home 3s = pairing, 3s = spegnimento. Quei 4 tasti restano inutilizzabili su Windows.
-- Nomi fisici: "Select" (byte 4 `04`) = tasto `…`, "Start" (byte 4 `08`) = tasto `≡`.
+## Other collections over Bluetooth
+- `[0]` Consumer Control, Report ID `02`: array of 2 × 16-bit usages, range 0x000–0x29C
+  (includes AC Search 0x221, AC Home 0x223, AC Back 0x224).
+- `[1]` Vendor FF00, Report ID `1E`: 255 bytes (probably legacy voice audio). No reports seen.
+- No collection declares output or feature reports, so the vibration motor cannot be driven from Windows.
 
-## Tasto microfono — sbloccato con handshake Android TV (2026-12-06)
-- Host scrive `GET_CAPS` v0.4 `0A 00 04 00 03` su `ab5e0002` → il controller risponde su `ab5e0004`
-  `0B 00 04 00 02 00 86 00 14` (CAPS_RESP: v0.4, ADPCM 16 kHz, 134 byte/frame, 20 byte/pacchetto).
-- Da quel momento ogni pressione del microfono manda `08` (START_SEARCH) su `ab5e0004`. Nessun evento di rilascio.
-- Se l'host non risponde con MIC_OPEN, dopo ~3 s arriva `0C 0F 02` (MIC_OPEN_ERROR): innocuo.
-- Home, Back e tasto gamepad: nessun evento sui canali GATT dopo l'handshake, ma il canale HID Consumer
-  Control `[0]` (dove Home/Back di Android dovrebbero arrivare come AC Home/AC Back) non è ancora stato
-  ascoltato con l'handshake attivo.
-  → Verificato poi con handshake attivo: nessun report su `[0]`/`[1]`/`[2]`; Back non fa nemmeno "indietro" nel browser.
-- Su smartphone Android stock (nessuna app Nokia) Home e Back funzionano: il controller li trasmette,
-  è Windows a scartarli. Ipotesi: report Consumer con lunghezza diversa da quella dichiarata (4 byte):
-  Linux/Android completa i report corti, il driver HID di Windows li butta.
+## Home, Back and the gamepad button — root cause (HCI capture on Android)
+On a stock Android phone (no Nokia app installed) Home and Back work, so the controller does send them.
+A btsnoop capture shows why Windows loses them. The original Report Map (150 bytes, handle `0x0037`)
+declares Consumer Report ID `02` as 2 usages × 16 bits = **4 bytes**, but the controller sends **2**:
 
-## Cattura HCI da Android (btsnoop, 2026-12-06) — causa confermata
-Il Report Map originale (150 byte, `0x0037`) dichiara il Consumer Report ID `02` come 2 usage × 16 bit = **4 byte**,
-ma il controller ne manda **2**:
-
-| Tasto | Report ID 02 | Usage Consumer |
-|-------|--------------|----------------|
+| Button | Report ID 02 | Consumer usage |
+|--------|--------------|----------------|
 | Home | `23 02` | 0x0223 AC Home |
 | Back | `24 02` | 0x0224 AC Back |
 | Gamepad | `63 00` | 0x0063 (VCR/TV) |
-| rilascio | `00 00` | — |
+| release | `00 00` | — |
 
-Windows scarta i report di lunghezza diversa da quella dichiarata; Android li completa e li accetta.
-Non si aggira da user mode su Windows (servizio HID 0x1812 protetto): servono uno stack BLE proprio
-(chiavetta USB dedicata + Bumble) o un driver filtro.
+Android pads short reports and accepts them; the Windows HID driver drops any report whose length differs
+from the declared one. This cannot be worked around from user mode, because Windows denies access to the
+HID GATT service (0x1812). It would take a separate BLE stack (a dedicated USB Bluetooth dongle + Bumble)
+or a filter driver.
 
-### Tentativo ETW (Microsoft-Windows-BTH-BTHPORT {8A1F9517-3A8C-4A9E-A018-4F17A200F277}) — chiuso
-- `logman ... -ets` funziona anche senza admin e registra i pacchetti HCI (Nokia = connessione 0x801).
-- Ma Windows **azzera i dati HID** nel tracciamento: i report gamepad (handle 0x0029) compaiono come
-  `00 00 00 00 00` anche muovendo gli stick; Home tenuto 3 s = due notifiche `00 00` (pressione e rilascio).
-- Si vede *quando* arriva un evento su 0x0047, non *quale* tasto: inutilizzabile per distinguere Home/Back/gamepad.
+The original Report Map also shows:
+- the gamepad report (ID 04) starts with 8 constant padding bits (the `67` byte above);
+- the HID service exposes Report ID 04 Output/Feature and Report ID 01 Input/Output characteristics that
+  are not described in the Report Map.
 
-### Sonda ETW in tempo reale (`tools/etw_probe.py`, 2026-12-06) — usabile come "tasto extra"
-- Sessione real-time senza admin, flush forzato ogni 10 ms: **ritardo 12–24 ms**.
-- Home/Back/gamepad: su 0x0047 pressione → rilascio dopo il tempo reale di pressione (100–210 ms).
-- **Anche il microfono passa da 0x0047**, ma come impulso (rilascio dopo 0–1 ms) accompagnato da `08`
-  su 0x0070 (ATV Voice CTL) nello stesso istante. 0x0070 non è HID: in ETW i valori sono in chiaro.
-- Regola: pressione su 0x0047 → attendere ~30 ms; se arriva `08` su 0x0070 è il microfono, altrimenti
-  è uno fra Home/Back/gamepad (indistinguibili fra loro).
+### ETW tracing (Microsoft-Windows-BTH-BTHPORT {8A1F9517-3A8C-4A9E-A018-4F17A200F277})
+- A real-time session works without admin rights and records the HCI packets.
+- Windows **zeroes HID payloads** in the trace (also as admin): gamepad reports (handle `0x0029`) show up
+  as `00 00 00 00 00` even while moving the sticks.
+- An event on handle `0x0047` tells *when* Home/Back/gamepad was pressed and released, but not *which* one.
+  With a forced flush every 10 ms (`tools/etw_probe.py`) the delay is 12–24 ms.
+- The microphone button also produces a 0–1 ms pulse on `0x0047`, together with `08` on `0x0070`
+  (ATV Voice CTL, not HID, so its values are not masked).
 
-Altri dettagli dal Report Map originale:
-- Il report gamepad (ID 04) inizia con 8 bit costanti di padding: è il byte `67` visto da hidapi.
-- Il servizio HID espone anche Report ID 04 Output/Feature e Report ID 01 Input/Output non presenti nel Report Map.
+## Microphone button — Android TV Voice handshake
+The controller implements Google's "Voice over BLE" service (`ab5e0001`), which Windows leaves accessible.
+- The host writes `GET_CAPS` v0.4 `0A 00 04 00 03` to `ab5e0002`; the controller answers on `ab5e0004` with
+  `0B 00 04 00 02 00 86 00 14` (CAPS_RESP: v0.4, ADPCM 16 kHz, 134 bytes/frame, 20 bytes/packet).
+- From then on every press of the microphone button sends `08` (START_SEARCH) on `ab5e0004`.
+  There is no release event, so the button can only be used as a tap.
+- If the host does not reply with MIC_OPEN, `0C 0F 02` (MIC_OPEN_ERROR) arrives after about 3 s. It is harmless.
+- Home, Back and the gamepad button stay silent on every GATT channel, with or without the handshake.
 
-## Da verificare con `watch`
-- [ ] Nome fisico di ogni bit dei pulsanti (A/B/X/Y, LB/RB, Select/Start, Home, L3/R3...)
-- [ ] Valori dell'hat a riposo (atteso 0x08 o 0x0F)
-- [ ] Direzione degli assi Y (alto = 0 o 255?) e centro degli stick
-- [ ] Quale dei due grilletti è Accelerator e quale Brake; se i grilletti sono anche pulsanti digitali
+## Button combinations from the manual
+Mic 4 s = power on, Mic 10 s = reset, Back + Home 3 s = pairing mode.
+
+## USB connection
+Over a USB cable the controller shows up as a composite device with the same VID/PID:
+keyboard, Consumer Control, gamepad, mouse and a 64-byte vendor channel.
+- The gamepad uses Report ID `06` with the same invalid `25 FF` axis ranges.
+- The Consumer collection uses Report ID `03` with a single 16-bit usage, matching what the controller sends,
+  so Home/Back should reach Windows over USB (not tested).
+- No rumble output is declared over USB either. The vendor channel (and the Realtek `d0ff` GATT service over
+  Bluetooth) is undocumented and likely used for configuration/firmware updates: do not write to it blindly.

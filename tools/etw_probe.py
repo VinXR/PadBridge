@@ -1,12 +1,12 @@
-"""PadBridge — sonda ETW in tempo reale per Home/Back/tasto gamepad.
+"""PadBridge — real-time ETW probe for Home/Back/gamepad button.
 
-Windows scarta i report Consumer del Nokia (2 byte invece di 4) e nel tracciamento Bluetooth ne azzera il
-contenuto, ma l'evento arriva comunque: una notifica ATT sul canale 0x0047 = uno fra Home, Back e tasto gamepad
-(i tasti normali passano da 0x0029). Questa sonda misura con che ritardo l'evento ci raggiunge.
+Windows drops the controller's Consumer reports (2 bytes instead of 4) and zeroes their content in the
+Bluetooth trace, but the event still shows up: an ATT notification on handle 0x0047 = one of Home, Back and
+the gamepad button (regular buttons go through 0x0029). This probe measures how late the event reaches us.
 
-Uso:
-  python tools/etw_probe.py              flush forzato ogni 10 ms (latenza minima)
-  python tools/etw_probe.py --no-flush   consegna normale di ETW (per confronto)
+Usage:
+  python tools/etw_probe.py              forced flush every 10 ms (lowest latency)
+  python tools/etw_probe.py --no-flush   normal ETW delivery (for comparison)
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -156,8 +156,8 @@ def new_props() -> PropsWithName:
     pr = PropsWithName()
     pr.p.Wnode.BufferSize = ctypes.sizeof(PropsWithName)
     pr.p.Wnode.Flags = WNODE_FLAG_TRACED_GUID
-    pr.p.Wnode.ClientContext = 1  # timestamp QPC, convertito in FILETIME dal consumer
-    pr.p.BufferSize = 4  # KB: buffer piccoli = consegna più frequente
+    pr.p.Wnode.ClientContext = 1  # QPC timestamps, converted to FILETIME by the consumer
+    pr.p.BufferSize = 4  # KB: small buffers = more frequent delivery
     pr.p.MinimumBuffers = 4
     pr.p.MaximumBuffers = 16
     pr.p.LogFileMode = EVENT_TRACE_REAL_TIME_MODE
@@ -173,18 +173,18 @@ def stop_session() -> None:
 
 def main() -> None:
     use_flush = "--no-flush" not in sys.argv
-    stop_session()  # una sessione rimasta aperta da un'esecuzione precedente
+    stop_session()  # a session left open by a previous run
     pr = new_props()
     session = TRACEHANDLE()
     err = advapi.StartTraceW(ctypes.byref(session), SESSION, ctypes.byref(pr))
     if err:
-        sys.exit(f"StartTrace fallito: errore {err}" + (" (serve amministratore?)" if err == 5 else ""))
+        sys.exit(f"StartTrace failed: error {err}" + (" (admin required?)" if err == 5 else ""))
     prov = guid(PROVIDER)
     err = advapi.EnableTraceEx2(session, ctypes.byref(prov), EVENT_CONTROL_CODE_ENABLE_PROVIDER, 0xFF,
                                 0xFFFFFFFFFFFFFFFF, 0, 0, None)
     if err:
         stop_session()
-        sys.exit(f"EnableTraceEx2 fallito: errore {err}")
+        sys.exit(f"EnableTraceEx2 failed: error {err}")
 
     state = {"pressed": False, "t_down": 0.0, "events": 0}
 
@@ -202,17 +202,17 @@ def main() -> None:
         if i != -1:
             l2len = int.from_bytes(data[i - 2:i], "little") if i >= 2 else 0
             value = data[i + 5:i + 2 + l2len] if l2len >= 3 else data[i + 5:i + 9]
-            print(f"{time.strftime('%H:%M:%S')}  canale MICROFONO 0x0070: {value.hex(' ')}   ritardo {lag_ms:6.1f} ms",
+            print(f"{time.strftime('%H:%M:%S')}  MICROPHONE channel 0x0070: {value.hex(' ')}   delay {lag_ms:6.1f} ms",
                   flush=True)
         if NOTIFY_0047 not in data:
             return
         state["pressed"] = not state["pressed"]
         if state["pressed"]:
             state["t_down"] = t_evt
-            print(f"{time.strftime('%H:%M:%S')}  PREMUTO  (Home/Back/gamepad)   ritardo {lag_ms:6.1f} ms", flush=True)
+            print(f"{time.strftime('%H:%M:%S')}  PRESSED  (Home/Back/gamepad)   delay {lag_ms:6.1f} ms", flush=True)
         else:
             held = (t_evt - state["t_down"]) * 1000
-            print(f"{time.strftime('%H:%M:%S')}  rilascio dopo {held:6.0f} ms           ritardo {lag_ms:6.1f} ms", flush=True)
+            print(f"{time.strftime('%H:%M:%S')}  released after {held:6.0f} ms         delay {lag_ms:6.1f} ms", flush=True)
 
     callback = EVENT_RECORD_CALLBACK(on_event)
     logfile = EVENT_TRACE_LOGFILEW()
@@ -222,13 +222,13 @@ def main() -> None:
     trace = advapi.OpenTraceW(ctypes.byref(logfile))
     if trace == INVALID_PROCESSTRACE_HANDLE:
         stop_session()
-        sys.exit(f"OpenTrace fallito: errore {ctypes.GetLastError()}")
+        sys.exit(f"OpenTrace failed: error {ctypes.GetLastError()}")
 
     consumer = threading.Thread(target=lambda: advapi.ProcessTrace(ctypes.byref(TRACEHANDLE(trace)), 1, None, None),
                                 daemon=True)
     consumer.start()
-    print(f"Sonda attiva ({'flush ogni 10 ms' if use_flush else 'consegna normale ETW'}). "
-          "Premi Home/Back/tasto gamepad. Ctrl+C per uscire.", flush=True)
+    print(f"Probe running ({'flush every 10 ms' if use_flush else 'normal ETW delivery'}). "
+          "Press Home/Back/gamepad button. Ctrl+C to quit.", flush=True)
     try:
         last_report = time.time()
         while True:
@@ -239,7 +239,7 @@ def main() -> None:
             else:
                 time.sleep(0.2)
             if time.time() - last_report > 10:
-                print(f"  (eventi BTHPORT ricevuti finora: {state['events']})", flush=True)
+                print(f"  (BTHPORT events received so far: {state['events']})", flush=True)
                 last_report = time.time()
     except KeyboardInterrupt:
         pass
